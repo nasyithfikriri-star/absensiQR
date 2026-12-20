@@ -26,7 +26,7 @@ export function AppShell({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   return (
-    <div className="min-h-screen flex bg-[#F8FAFC] text-[#1E293B]">
+    <div className="print-shell min-h-screen flex bg-[#F8FAFC] text-[#1E293B]">
       <Sidebar
         activeRoute={activeRoute}
         onNavigate={onNavigate}
@@ -36,7 +36,7 @@ export function AppShell({
         onLogout={onLogout}
       />
 
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="print-shell-body flex-1 flex flex-col min-w-0">
         <TopHeader
           activeRoute={activeRoute}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
@@ -45,7 +45,7 @@ export function AppShell({
           refreshing={refreshingDashboard}
         />
 
-        <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 py-6 lg:px-8 lg:py-8 pb-20 lg:pb-10">
+        <main className="print-main flex-1 w-full max-w-[1200px] mx-auto px-4 py-6 lg:px-8 lg:py-8 pb-20 lg:pb-10">
           {children}
         </main>
       </div>

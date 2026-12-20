@@ -1,6 +1,10 @@
 {
   "name": "HADIRIN",
   "description": "Aplikasi absensi digital berbasis QR Code untuk administrator mencatat kehadiran anggota dari berbagai kelompok secara lokal.",
-  "requestFramePermissions": ["camera"],
-  "majorCapabilities": []
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

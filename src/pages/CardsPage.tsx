@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   AlertCircle,
   CheckSquare,
+  Download,
   IdCard,
+  Info,
   Printer,
   Search,
   Square,
 } from 'lucide-react';
 import { MemberQrCard } from '../components/cards/MemberQrCard';
 import { EmptyState } from '../components/ui/EmptyState';
+import {
+  downloadBulkA4SheetPngs,
+  downloadSingleCardPng,
+} from '../services/cardPrintService';
 import { listGroups } from '../services/groupService';
 import { listMembers } from '../services/memberService';
 import { generateQrDataUrl } from '../services/qrService';
@@ -31,6 +38,7 @@ export function CardsPage({ onNotify }: CardsPageProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [printTargets, setPrintTargets] = useState<Member[]>([]);
   const [printMode, setPrintMode] = useState<'single' | 'bulk'>('bulk');
+  const [downloading, setDownloading] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -43,12 +51,15 @@ export function CardsPage({ onNotify }: CardsPageProps) {
       setMembers(memberRows);
       setGroups(groupRows);
 
-      const entries = await Promise.all(
-        memberRows.map(async (member) => {
-          const url = await generateQrDataUrl(member.qrToken, 280);
-          return [member.id, url] as const;
-        })
-      );
+      const entries: Array<readonly [string, string]> = [];
+      for (const member of memberRows) {
+        try {
+          const url = await generateQrDataUrl(member.qrToken, 360);
+          entries.push([member.id, url] as const);
+        } catch {
+          // Lewati QR gagal tanpa memblokir anggota lain
+        }
+      }
       setQrMap(Object.fromEntries(entries));
     } catch (err) {
       setError(
@@ -108,25 +119,92 @@ export function CardsPage({ onNotify }: CardsPageProps) {
     setSelectedIds(new Set());
   };
 
+  const getPrintableTargets = (targets: Member[]) =>
+    targets
+      .filter((m) => Boolean(qrMap[m.id]))
+      .map((member) => ({
+        member,
+        groupName: groupMap.get(member.groupId) ?? 'Tanpa kelompok',
+        qrDataUrl: qrMap[member.id],
+      }));
+
   const triggerPrint = (targets: Member[], mode: 'single' | 'bulk') => {
     if (targets.length === 0) {
       onNotify('warning', 'Tidak ada kartu dipilih', 'Pilih minimal satu anggota untuk dicetak.');
       return;
     }
 
-    const missingQr = targets.some((m) => !qrMap[m.id]);
-    if (missingQr) {
-      onNotify('warning', 'QR Code sedang disiapkan', 'Tunggu sebentar lalu coba cetak ulang.');
+    const readyTargets = targets.filter((m) => Boolean(qrMap[m.id]));
+    if (readyTargets.length === 0) {
+      onNotify('warning', 'QR Code belum siap', 'Tunggu sebentar atau muat ulang halaman lalu coba kembali.');
       return;
     }
 
-    setPrintMode(mode);
-    setPrintTargets(targets);
+    // flushSync menjaga user gesture klik tetap aktif saat window.print() dipanggil
+    flushSync(() => {
+      setPrintMode(mode);
+      setPrintTargets(readyTargets);
+    });
 
-    // Tunggu satu tick agar DOM print-only selesai dirender sebelum Browser Print API dipanggil
-    window.setTimeout(() => {
+    try {
       window.print();
-    }, 120);
+    } catch {
+      onNotify(
+        'warning',
+        'Dialog cetak tidak dapat dibuka',
+        'Gunakan tombol Unduh PNG / Unduh Lembar A4 untuk menyimpan kartu siap cetak.'
+      );
+    }
+  };
+
+  const handleDownloadSingle = async (member: Member) => {
+    const qrDataUrl = qrMap[member.id];
+    if (!qrDataUrl) {
+      onNotify('warning', 'QR Code belum siap', 'Tunggu sebentar lalu coba lagi.');
+      return;
+    }
+    setDownloading(true);
+    try {
+      const filename = await downloadSingleCardPng({
+        member,
+        groupName: groupMap.get(member.groupId) ?? 'Tanpa kelompok',
+        qrDataUrl,
+      });
+      onNotify('success', 'Kartu diunduh', `File ${filename} siap dicetak.`);
+    } catch (err) {
+      onNotify(
+        'error',
+        'Gagal mengunduh kartu',
+        err instanceof Error ? err.message : 'Terjadi kesalahan saat membuat gambar kartu.'
+      );
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const handleDownloadA4 = async (targets: Member[]) => {
+    const printable = getPrintableTargets(targets);
+    if (printable.length === 0) {
+      onNotify('warning', 'Tidak ada kartu siap diunduh', 'Pilih minimal satu anggota.');
+      return;
+    }
+    setDownloading(true);
+    try {
+      const { pageCount } = await downloadBulkA4SheetPngs(printable);
+      onNotify(
+        'success',
+        'Lembar A4 diunduh',
+        `${printable.length} kartu disusun ke ${pageCount} halaman A4 (PNG 300 DPI).`
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        'Gagal membuat lembar A4',
+        err instanceof Error ? err.message : 'Terjadi kesalahan saat mengekspor lembar A4.'
+      );
+    } finally {
+      setDownloading(false);
+    }
   };
 
   const handlePrintSelected = () => {
@@ -138,7 +216,8 @@ export function CardsPage({ onNotify }: CardsPageProps) {
     triggerPrint(filteredMembers, filteredMembers.length === 1 ? 'single' : 'bulk');
   };
 
-  const selectedCount = filteredMembers.filter((m) => selectedIds.has(m.id)).length;
+  const selectedMembers = filteredMembers.filter((m) => selectedIds.has(m.id));
+  const selectedCount = selectedMembers.length;
 
   return (
     <>
@@ -157,25 +236,56 @@ export function CardsPage({ onNotify }: CardsPageProps) {
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {selectedCount > 0 && (
-              <button
-                type="button"
-                onClick={handlePrintSelected}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-[#166534] bg-white border border-[#166534] rounded-lg hover:bg-[#166534]/5 transition-colors whitespace-nowrap min-h-[42px]"
-              >
-                <Printer className="w-4 h-4" />
-                <span>Cetak Terpilih ({selectedCount})</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handlePrintSelected}
+                  disabled={downloading}
+                  className="inline-flex items-center gap-2 px-3.5 py-2.5 text-sm font-medium text-[#166534] bg-white border border-[#166534] rounded-lg hover:bg-[#166534]/5 transition-colors disabled:opacity-50 whitespace-nowrap min-h-[42px]"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Cetak Terpilih ({selectedCount})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadA4(selectedMembers)}
+                  disabled={downloading}
+                  className="inline-flex items-center gap-2 px-3.5 py-2.5 text-sm font-medium text-[#1E293B] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors disabled:opacity-50 whitespace-nowrap min-h-[42px]"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>A4 PNG ({selectedCount})</span>
+                </button>
+              </>
             )}
             <button
               type="button"
+              onClick={() => void handleDownloadA4(filteredMembers)}
+              disabled={loading || downloading || filteredMembers.length === 0}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 text-sm font-medium text-[#166534] bg-white border border-[#166534] rounded-lg hover:bg-[#166534]/5 transition-colors disabled:opacity-50 whitespace-nowrap min-h-[42px]"
+            >
+              <Download className="w-4 h-4" />
+              <span>{downloading ? 'Menyiapkan...' : 'Unduh A4 (PNG)'}</span>
+            </button>
+            <button
+              type="button"
               onClick={handlePrintAllFiltered}
-              disabled={loading || filteredMembers.length === 0}
+              disabled={loading || downloading || filteredMembers.length === 0}
               className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-[#166534] rounded-lg hover:bg-[#14532d] transition-colors disabled:opacity-50 whitespace-nowrap min-h-[42px]"
             >
               <Printer className="w-4 h-4" />
               <span>Cetak Massal A4 ({filteredMembers.length})</span>
             </button>
           </div>
+        </div>
+
+        <div className="flex items-start gap-2.5 px-4 py-3 bg-white border border-slate-200 rounded-lg text-xs text-slate-600 leading-relaxed">
+          <Info className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+          <p>
+            Jika dialog cetak browser tidak muncul (misalnya saat aplikasi dibuka di dalam
+            jendela pratinjau), gunakan tombol <strong className="text-[#1E293B]">Unduh PNG</strong>{' '}
+            atau <strong className="text-[#1E293B]">Unduh A4 (PNG)</strong> untuk menyimpan
+            lembar kartu resolusi tinggi yang siap langsung dicetak.
+          </p>
         </div>
 
         {error && (
@@ -282,7 +392,11 @@ export function CardsPage({ onNotify }: CardsPageProps) {
             <EmptyState
               icon={<IdCard className="w-5 h-5" />}
               title="Belum ada kartu untuk dicetak"
-              description="Tambahkan anggota lengkap dengan foto atau sesuaikan filter pencarian dan kelompok."
+              description={
+                members.length > 0 && statusFilter === 'active'
+                  ? 'Tidak ada anggota berstatus Aktif yang cocok. Coba ubah filter status ke Semua Status.'
+                  : 'Tambahkan anggota lengkap dengan foto atau sesuaikan filter pencarian dan kelompok.'
+              }
             />
           </div>
         ) : (
@@ -291,10 +405,7 @@ export function CardsPage({ onNotify }: CardsPageProps) {
               const isSelected = selectedIds.has(member.id);
               const groupName = groupMap.get(member.groupId) ?? 'Tanpa kelompok';
               return (
-                <div
-                  key={member.id}
-                  className="space-y-2 flex flex-col"
-                >
+                <div key={member.id} className="space-y-2 flex flex-col">
                   <div className="flex-1 min-h-[220px]">
                     <MemberQrCard
                       member={member}
@@ -313,17 +424,28 @@ export function CardsPage({ onNotify }: CardsPageProps) {
                       ) : (
                         <Square className="w-4 h-4 text-slate-400" />
                       )}
-                      <span>{isSelected ? 'Dipilih untuk cetak' : 'Pilih'}</span>
+                      <span>{isSelected ? 'Dipilih' : 'Pilih'}</span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => triggerPrint([member], 'single')}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium text-[#166534] hover:underline whitespace-nowrap"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      <span>Cetak Satu Kartu</span>
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadSingle(member)}
+                        disabled={downloading}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-[#1E293B] hover:underline disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Unduh PNG</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => triggerPrint([member], 'single')}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-[#166534] hover:underline whitespace-nowrap"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Cetak Kartu</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
